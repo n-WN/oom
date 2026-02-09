@@ -10,7 +10,6 @@ import argparse
 import os
 import random
 import signal
-import sys
 import time
 from typing import List
 

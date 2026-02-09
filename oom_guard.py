@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, TypedDict
 
 try:
     import psutil
@@ -150,6 +150,43 @@ class NetstatCounter:
     retrans: int
     drop: int
     ts: float
+
+
+class NetSample(TypedDict):
+    scope: str
+    max_retrans_per_s: float
+    max_drop_per_s: float
+    max_errdrop_per_s: float
+    max_packets_per_s: float
+    max_errdrop_ratio: float
+    p95_retrans_per_s: float
+    p95_drop_per_s: float
+    p95_errdrop_per_s: float
+
+
+class DiskStatus(TypedDict):
+    mountpoint: str
+    percent: float
+    free_gb: float
+    total_gb: float
+
+
+class SystemProfile(TypedDict):
+    cpu_logical: int
+    cpu_physical: int
+    cpu_now_per_core: List[float]
+    loadavg: Tuple[float, float, float]
+    memory_percent: float
+    memory_available_gb: float
+    swap_percent: float
+    swap_total_gb: float
+    swap_used_gb: float
+    disks: List[DiskStatus]
+    top_cpu: List[Tuple[int, float, float, str]]
+    top_mem: List[Tuple[int, float, float, str]]
+    network: NetSample
+    sample_seconds: int
+    net_use_netstat: bool
 
 
 def env_float(name: str, default: float) -> float:
@@ -452,7 +489,7 @@ class NetstatRateSampler:
             self._stop_event.wait(self.interval_seconds)
 
 
-def sample_network_rates(seconds: int, use_netstat: bool = False) -> Dict[str, float]:
+def sample_network_rates(seconds: int, use_netstat: bool = False) -> NetSample:
     points: List[Tuple[float, float, float, float, float]] = []
     last_ps = read_psutil_network_counter()
     if not last_ps:
@@ -592,8 +629,8 @@ def list_heavy_processes() -> List[Tuple[int, float, float, str]]:
     return entries
 
 
-def list_disk_status() -> List[Dict[str, float]]:
-    rows: List[Dict[str, float]] = []
+def list_disk_status() -> List[DiskStatus]:
+    rows: List[DiskStatus] = []
     try:
         partitions = psutil.disk_partitions(all=False)
     except psutil.Error:
@@ -617,7 +654,7 @@ def list_disk_status() -> List[Dict[str, float]]:
     return rows
 
 
-def gather_system_profile(sample_seconds: int, use_netstat: bool = False) -> Dict[str, object]:
+def gather_system_profile(sample_seconds: int, use_netstat: bool = False) -> SystemProfile:
     vm = psutil.virtual_memory()
     sw = psutil.swap_memory()
     load1, load5, load15 = os.getloadavg()
@@ -652,13 +689,13 @@ def fmt_ratio(v: float) -> str:
     return f"{v:.3f}".rstrip("0").rstrip(".")
 
 
-def build_recommended_env(profile: Dict[str, object]) -> Dict[str, str]:
-    net = profile.get("network", {})
-    max_retrans = float(net.get("max_retrans_per_s", 0.0))
-    max_drop = float(net.get("max_drop_per_s", 0.0))
-    max_errdrop = float(net.get("max_errdrop_per_s", 0.0))
-    max_errdrop_ratio = float(net.get("max_errdrop_ratio", 0.0))
-    max_packets = float(net.get("max_packets_per_s", 0.0))
+def build_recommended_env(profile: SystemProfile) -> Dict[str, str]:
+    net = profile["network"]
+    max_retrans = float(net["max_retrans_per_s"])
+    max_drop = float(net["max_drop_per_s"])
+    max_errdrop = float(net["max_errdrop_per_s"])
+    max_errdrop_ratio = float(net["max_errdrop_ratio"])
+    max_packets = float(net["max_packets_per_s"])
     net_retrans = max(120, int(max_retrans * 12 + 60))
     net_drop = max(80, int(max_drop * 15 + 80))
     net_errdrop = max(100, int(max_errdrop * 12 + 80))
@@ -699,7 +736,7 @@ def build_recommended_env(profile: Dict[str, object]) -> Dict[str, str]:
     }
 
 
-def print_profile(profile: Dict[str, object]) -> None:
+def print_profile(profile: SystemProfile) -> None:
     print("System profile:")
     print(
         f"- CPU: physical={profile['cpu_physical']} logical={profile['cpu_logical']} "
@@ -711,7 +748,7 @@ def print_profile(profile: Dict[str, object]) -> None:
         f"swap={profile['swap_percent']:.1f}% ({profile['swap_used_gb']:.2f}/{profile['swap_total_gb']:.2f}GB)"
     )
 
-    disks = profile.get("disks", [])
+    disks = profile["disks"]
     if disks:
         fullest = disks[0]
         print(
@@ -724,13 +761,13 @@ def print_profile(profile: Dict[str, object]) -> None:
     net = profile["network"]
     print(
         f"- Network(sample {profile['sample_seconds']}s): "
-        f"scope={net.get('scope', 'unknown')} "
+        f"scope={net['scope']} "
         f"max_retrans={net['max_retrans_per_s']:.2f}/s "
         f"max_drop={net['max_drop_per_s']:.2f}/s "
         f"max_errdrop={net['max_errdrop_per_s']:.2f}/s "
-        f"max_errdrop_ratio={net.get('max_errdrop_ratio', 0.0):.4f} "
+        f"max_errdrop_ratio={net['max_errdrop_ratio']:.4f} "
         f"max_packets={net['max_packets_per_s']:.2f}/s "
-        f"use_netstat={profile.get('net_use_netstat', False)}"
+        f"use_netstat={profile['net_use_netstat']}"
     )
 
     print("- Top CPU processes:")
@@ -742,7 +779,7 @@ def print_profile(profile: Dict[str, object]) -> None:
         print(f"  pid={pid} cpu={cpu:.1f}% rss={rss_mb:.1f}MB cmd={cmd}")
 
 
-def print_recommended_env(profile: Dict[str, object]) -> None:
+def print_recommended_env(profile: SystemProfile) -> None:
     env_map = build_recommended_env(profile)
     print("Recommended environment variables:")
     for key in sorted(env_map):
