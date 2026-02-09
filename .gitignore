@@ -1,0 +1,13 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
+
+# Local logs/runtime artifacts
+*.log
+
+# Virtual envs
+.venv/
+venv/
